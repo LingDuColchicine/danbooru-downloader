@@ -31,7 +31,7 @@ internal suspend fun verifyDanbooruAccount(username: String, apiKey: String): Da
     val request = Request.Builder()
         .url("https://danbooru.donmai.us/profile.json")
         .header("Accept", "application/json")
-        .header("User-Agent", "DanbooruDownloader/0.1.0 (Android; github.com/LingDuColchicine/danbooru-downloader)")
+        .header("User-Agent", "DanbooruDownloader/0.1.1 (Android; github.com/LingDuColchicine/danbooru-downloader)")
         .header("Authorization", Credentials.basic(username, apiKey))
         .build()
     val profile = JSONObject(fetchDanbooruJson(request))

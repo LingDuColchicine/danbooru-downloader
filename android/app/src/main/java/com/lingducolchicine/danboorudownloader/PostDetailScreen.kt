@@ -16,6 +16,8 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +51,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +75,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -91,6 +101,7 @@ internal fun PostDetailScreen(
     var error by remember(postId) { mutableStateOf<String?>(null) }
     var retry by remember(postId) { mutableIntStateOf(0) }
     var tagToBlock by remember(postId) { mutableStateOf<SelectedTag?>(null) }
+    var showOriginal by remember(postId) { mutableStateOf(false) }
     val context = LocalContext.current
     val resources = LocalResources.current
 
@@ -102,7 +113,7 @@ internal fun PostDetailScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "Network error"
+            error = e.message ?: context.getString(R.string.network_error)
         }
     }
 
@@ -114,7 +125,9 @@ internal fun PostDetailScreen(
         } catch (e: Exception) {
             Toast.makeText(
                 context,
-                resources.getString(R.string.download_failed, e.message ?: "Unknown error"),
+                resources.getString(R.string.download_failed,
+                    e.message?.let { localizedErrorMessage(context, it) }
+                        ?: resources.getString(R.string.unknown_error)),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -148,7 +161,8 @@ internal fun PostDetailScreen(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(stringResource(R.string.post_detail_error, error!!))
+                    Text(stringResource(R.string.post_detail_error,
+                        localizedErrorMessage(context, error!!)))
                     TextButton(onClick = { retry++ }) { Text(stringResource(R.string.retry)) }
                 }
                 detail == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -164,6 +178,7 @@ internal fun PostDetailScreen(
                     },
                     onTagClick = onTagClick,
                     onTagLongClick = { tagToBlock = it },
+                    onOpenImage = { showOriginal = true },
                 )
             }
         }
@@ -182,6 +197,61 @@ internal fun PostDetailScreen(
             } },
         )
     }
+    if (showOriginal) detail?.let { post ->
+        OriginalImageDialog(post, onDismiss = { showOriginal = false })
+    }
+}
+
+@Composable
+private fun OriginalImageDialog(post: PostDetail, onDismiss: () -> Unit) {
+    val imageUrl = post.fileUrl ?: post.largeFileUrl ?: post.previewUrl ?: return
+    var scale by remember(imageUrl) { mutableFloatStateOf(1f) }
+    var offset by remember(imageUrl) { mutableStateOf(Offset.Zero) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+            val width = constraints.maxWidth.toFloat()
+            val height = constraints.maxHeight.toFloat()
+            val ratio = if (post.width > 0 && post.height > 0) post.width.toFloat() / post.height else 1f
+            val fittedWidth = minOf(width, height * ratio)
+            val fittedHeight = minOf(height, width / ratio)
+            val transform = rememberTransformableState { centroid, zoomChange, panChange, _ ->
+                val newScale = (scale * zoomChange).coerceIn(1f, 6f)
+                val factor = newScale / scale
+                val focus = if (centroid.x.isFinite() && centroid.y.isFinite()) {
+                    centroid - Offset(width / 2f, height / 2f)
+                } else Offset.Zero
+                val maxX = ((fittedWidth * newScale - width) / 2f).coerceAtLeast(0f)
+                val maxY = ((fittedHeight * newScale - height) / 2f).coerceAtLeast(0f)
+                offset = Offset(
+                    (offset.x * factor + focus.x * (1f - factor) + panChange.x).coerceIn(-maxX, maxX),
+                    (offset.y * factor + focus.y * (1f - factor) + panChange.y).coerceIn(-maxY, maxY),
+                )
+                scale = newScale
+            }
+            Box(Modifier.fillMaxSize().transformable(transform)) {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = stringResource(R.string.post_image_description, post.id),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                )
+            }
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(painterResource(R.drawable.ic_x), contentDescription = stringResource(R.string.close_original_image))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -190,6 +260,7 @@ private fun PostDetailContent(
     onDownload: (PostDetail) -> Unit,
     onTagClick: (SelectedTag) -> Unit,
     onTagLongClick: (SelectedTag) -> Unit,
+    onOpenImage: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     Column(
@@ -208,7 +279,8 @@ private fun PostDetailContent(
                 Box(
                     modifier = Modifier.fillMaxWidth().height(imageHeight)
                         .clip(MaterialTheme.shapes.large)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.large),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.large)
+                        .clickable(onClickLabel = stringResource(R.string.view_original_image), onClick = onOpenImage),
                     contentAlignment = Alignment.Center,
                 ) {
                     SubcomposeAsyncImage(
@@ -218,6 +290,14 @@ private fun PostDetailContent(
                         modifier = Modifier.fillMaxSize(),
                         loading = {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                post.previewUrl?.takeIf { it != imageUrl }?.let { preview ->
+                                    AsyncImage(
+                                        model = preview,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                                 CircularProgressIndicator(Modifier.size(32.dp))
                             }
                         },
@@ -360,7 +440,7 @@ internal fun enqueueOriginalDownload(
         ?: "jpg"
     val filename = "DanbooruDownloader-$id-${System.currentTimeMillis()}.$extension"
     val request = DownloadManager.Request(Uri.parse(url))
-        .setTitle("Post #$id")
+        .setTitle(context.getString(R.string.post_detail_title, id))
         .setNotificationVisibility(if (notifyCompletion) DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
             else DownloadManager.Request.VISIBILITY_VISIBLE)
         .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)

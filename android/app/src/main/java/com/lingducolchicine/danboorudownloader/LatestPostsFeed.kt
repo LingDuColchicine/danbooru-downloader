@@ -100,12 +100,21 @@ internal class LatestPostsFeed(
     private var loadJob: Job? = null
 
     fun search(tags: String, account: DanbooruAccount? = this.account) {
+        reset(tags, account, 1)
+    }
+
+    fun jumpToPage(page: Int) {
+        require(page > 0)
+        reset(query, account, page)
+    }
+
+    private fun reset(tags: String, account: DanbooruAccount?, page: Int) {
         generation++
         loadJob?.cancel()
         this.account = account
         query = tags.trim()
         pages.clear()
-        nextPage = 1
+        nextPage = page
         hasMore = true
         error = null
         isLoading = false
@@ -192,7 +201,7 @@ private fun JSONObject.tags(key: String): List<String> = optString(key).split(Re
 private fun danbooruRequest(url: String, account: DanbooruAccount? = null): Request = Request.Builder()
     .url(url)
     .header("Accept", "application/json")
-    .header("User-Agent", "DanbooruDownloader/0.1.0 (Android; github.com/LingDuColchicine/danbooru-downloader)")
+    .header("User-Agent", "DanbooruDownloader/0.1.1 (Android; github.com/LingDuColchicine/danbooru-downloader)")
     .apply { if (account != null) header("Authorization", Credentials.basic(account.username, account.apiKey)) }
     .build()
 

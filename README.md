@@ -24,9 +24,9 @@ Account credentials and local records are stored on the local device. Do not com
 - `dist/`: packaged macOS and Windows test artifacts
 - `android/`: native Kotlin / Jetpack Compose Android application
 
-## Android Preview
+## Android
 
-Open the `android/` directory in Android Studio and run the `app` configuration on Android 8.0 or newer. The preview provides Search, Favorites, Download, and Settings pages with Material 3 bottom navigation and the desktop SVG icon designs. API search and downloads are not connected yet. See [Android setup and testing](android/README.md).
+Open the `android/` directory in Android Studio and run the `app` configuration on Android 8.0 or newer. The native Material 3 app provides Search, Favorites, Download, and Settings pages, including Danbooru search, downloads, and English/Chinese language switching. See [Android setup and testing](android/README.md).
 
 ## Run
 

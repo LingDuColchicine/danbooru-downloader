@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -53,6 +54,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -62,6 +65,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -90,6 +94,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
@@ -107,6 +112,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -141,11 +147,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import java.text.NumberFormat
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -156,10 +164,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        val language = newBase.getSharedPreferences("language", MODE_PRIVATE)
+            .getString("language", "en")
+        val configuration = Configuration(newBase.resources.configuration)
+        configuration.setLocale(if (language == "zh") Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        val languagePreferences = getSharedPreferences("language", MODE_PRIVATE)
         setContent {
             var theme by rememberSaveable {
                 mutableStateOf(preferences.getString("theme", "system") ?: "system")
@@ -182,10 +199,18 @@ class MainActivity : ComponentActivity() {
                 )
             }
             DanbooruTheme(darkTheme = darkTheme) {
-                DownloaderApp(theme = theme, onThemeChange = {
-                    theme = it
-                    preferences.edit().putString("theme", it).apply()
-                })
+                DownloaderApp(
+                    theme = theme,
+                    onThemeChange = {
+                        theme = it
+                        preferences.edit().putString("theme", it).apply()
+                    },
+                    language = languagePreferences.getString("language", "en") ?: "en",
+                    onLanguageChange = { selected ->
+                        languagePreferences.edit().putString("language", selected).apply()
+                        recreate()
+                    },
+                )
             }
         }
     }
@@ -276,7 +301,12 @@ private fun DanbooruTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
+internal fun DownloaderApp(
+    theme: String,
+    onThemeChange: (String) -> Unit,
+    language: String = "en",
+    onLanguageChange: (String) -> Unit = {},
+) {
     var selectedPage by rememberSaveable { mutableStateOf(Page.Search.name) }
     val searchTags = rememberTextFieldState()
     val selectedTags = rememberSaveable(saver = selectedTagsSaver) { mutableStateListOf<SelectedTag>() }
@@ -399,6 +429,7 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
     val latestPosts = remember(feedScope) { LatestPostsFeed(feedScope, ratedQuery(submittedQuery, ratingMask), activeAccount) }
     var feedGridState by remember { mutableStateOf(LazyStaggeredGridState()) }
     var selectedPostId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var detailPostIds by rememberSaveable { mutableStateOf(longArrayOf()) }
     var displayedPostId by remember { mutableStateOf(selectedPostId) }
     var detailVisibility by remember { mutableFloatStateOf(if (selectedPostId == null) 0f else 1f) }
     val page = Page.valueOf(selectedPage)
@@ -523,6 +554,8 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
             downloadInProgress = downloadInProgress,
             theme = theme,
             onThemeChange = onThemeChange,
+            language = language,
+            onLanguageChange = onLanguageChange,
             confirmDeletions = confirmDeletions,
             onConfirmDeletionsChange = { enabled ->
                 confirmDeletions = enabled
@@ -544,7 +577,27 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
                     feedGridState = LazyStaggeredGridState()
                 }
             },
-            onOpenPost = { selectedPostId = it },
+            onJumpToPage = { pageNumber ->
+                gridControls.endSelection()
+                gridControls.activePostKey = null
+                feedGridState = LazyStaggeredGridState()
+                latestPosts.jumpToPage(pageNumber)
+            },
+            onOpenPost = { id ->
+                detailPostIds = when (page) {
+                    Page.Search -> latestPosts.pages.asSequence().flatMap { it.posts.asSequence() }
+                        .filter { post -> blacklistRules.none { it.blocks(post.detail) } }
+                        .map { it.id }.distinct().toList()
+                    Page.Favorites -> favorites.asSequence().filter { post ->
+                        blacklistRules.isEmpty() || (post.tags.isNotEmpty() && blacklistRules.none { it.blocks(post) })
+                    }.map { it.id }.distinct().toList()
+                    Page.Download -> downloadRecords.asSequence()
+                        .sortedBy { if (it.status == DownloadManager.STATUS_SUCCESSFUL) 1 else 0 }
+                        .map { it.postId }.distinct().toList()
+                    Page.Settings -> emptyList()
+                }.toLongArray()
+                selectedPostId = id
+            },
             onAddAccount = { account ->
                 accounts.add(account)
                 activeAccountId = account.id
@@ -660,7 +713,8 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
             onSharePost = { post ->
                 post.fileUrl?.let { url ->
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Danbooru original image", url))
+                    clipboard.setPrimaryClip(ClipData.newPlainText(
+                        context.getString(R.string.clipboard_original_label), url))
                     Toast.makeText(context, R.string.original_link_copied, Toast.LENGTH_SHORT).show()
                 }
             },
@@ -677,6 +731,7 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
             modifier = if (displayedPostId != null) Modifier.clearAndSetSemantics {} else Modifier,
         )
         if (displayedPostId != null) {
+            val pagerPostIds = if (detailPostIds.isNotEmpty()) detailPostIds else longArrayOf(displayedPostId!!)
             // Draw the black scrim inside the fading layer so the results stay visible on exit.
             Box(
                 Modifier.fillMaxSize()
@@ -684,45 +739,63 @@ internal fun DownloaderApp(theme: String, onThemeChange: (String) -> Unit) {
                     .background(Color.Black)
                     .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
             )
-            val initialDetail = latestPosts.pages.asSequence()
-                .flatMap { it.posts.asSequence() }
-                .firstOrNull { it.id == displayedPostId }?.detail
-            PostDetailScreen(
-                postId = displayedPostId!!,
-                initialDetail = initialDetail,
-                account = activeAccount,
-                customDownloadLocation = downloadLocation != null,
-                onBack = { selectedPostId = null },
-                onDownloadQueued = { post, downloadId ->
-                    registerDownload(post.id, post.previewUrl ?: "", post.fileExt, downloadId, downloadLocation)
-                },
-                onTagClick = { tag ->
-                    addSelectedTag(selectedTags, tag)
-                    searchTags.setTextAndPlaceCursorAtEnd("")
-                    selectedPostId = null
-                    selectedPage = Page.Search.name
-                    submitSearch(selectedTags.joinToString(" ") { it.value })
-                },
-                onBlockTag = { tag ->
-                    val alreadyBlocked = blacklistRules.any { rule ->
-                        rule.tags.size == 1 && rule.tags[0].value == tag.value
+            key(detailPostIds) {
+                val pagerState = rememberPagerState(
+                    initialPage = pagerPostIds.indexOf(displayedPostId!!).coerceAtLeast(0),
+                    pageCount = { pagerPostIds.size },
+                )
+                LaunchedEffect(pagerState, detailPostIds) {
+                    snapshotFlow { pagerState.settledPage }.collect { index ->
+                        if (selectedPostId != null) pagerPostIds.getOrNull(index)?.let { selectedPostId = it }
                     }
-                    if (alreadyBlocked) {
-                        Toast.makeText(context, R.string.block_tag_already_added, Toast.LENGTH_SHORT).show()
-                    } else {
-                        blacklistRules.add(BlacklistRule(UUID.randomUUID().toString(), listOf(tag)))
-                        blacklistStore.save(blacklistRules)
-                        Toast.makeText(context, R.string.block_tag_added, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = 0.9f + detailVisibility * 0.1f
-                    scaleY = 0.9f + detailVisibility * 0.1f
-                    alpha = (detailVisibility * 4f).coerceAtMost(1f)
-                    shape = RoundedCornerShape(28.dp * (1f - detailVisibility))
-                    clip = true
-                },
-            )
+                }
+                HorizontalPager(
+                    state = pagerState,
+                    key = { pagerPostIds[it] },
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = 0.9f + detailVisibility * 0.1f
+                        scaleY = 0.9f + detailVisibility * 0.1f
+                        alpha = (detailVisibility * 4f).coerceAtMost(1f)
+                        shape = RoundedCornerShape(28.dp * (1f - detailVisibility))
+                        clip = true
+                    },
+                ) { pageIndex ->
+                    val postId = pagerPostIds[pageIndex]
+                    val initialDetail = latestPosts.pages.asSequence()
+                        .flatMap { it.posts.asSequence() }
+                        .firstOrNull { it.id == postId }?.detail
+                    PostDetailScreen(
+                        postId = postId,
+                        initialDetail = initialDetail,
+                        account = activeAccount,
+                        customDownloadLocation = downloadLocation != null,
+                        onBack = { selectedPostId = null },
+                        onDownloadQueued = { post, downloadId ->
+                            registerDownload(post.id, post.previewUrl ?: "", post.fileExt, downloadId, downloadLocation)
+                        },
+                        onTagClick = { tag ->
+                            addSelectedTag(selectedTags, tag)
+                            searchTags.setTextAndPlaceCursorAtEnd("")
+                            selectedPostId = null
+                            selectedPage = Page.Search.name
+                            submitSearch(selectedTags.joinToString(" ") { it.value })
+                        },
+                        onBlockTag = { tag ->
+                            val alreadyBlocked = blacklistRules.any { rule ->
+                                rule.tags.size == 1 && rule.tags[0].value == tag.value
+                            }
+                            if (alreadyBlocked) {
+                                Toast.makeText(context, R.string.block_tag_already_added, Toast.LENGTH_SHORT).show()
+                            } else {
+                                blacklistRules.add(BlacklistRule(UUID.randomUUID().toString(), listOf(tag)))
+                                blacklistStore.save(blacklistRules)
+                                Toast.makeText(context, R.string.block_tag_added, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
         }
         pendingDeletion?.let { request ->
             AlertDialog(
@@ -781,12 +854,15 @@ private fun MainScaffold(
     downloadInProgress: Boolean,
     theme: String,
     onThemeChange: (String) -> Unit,
+    language: String,
+    onLanguageChange: (String) -> Unit,
     confirmDeletions: Boolean,
     onConfirmDeletionsChange: (Boolean) -> Unit,
     onSelectPage: (Page) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onRefreshGrid: () -> Unit,
     onRatingChange: (Int) -> Unit,
+    onJumpToPage: (Int) -> Unit,
     onOpenPost: (Long) -> Unit,
     onAddAccount: (DanbooruAccount) -> Unit,
     onSelectAccount: (String) -> Unit,
@@ -919,6 +995,10 @@ private fun MainScaffold(
                         feedFabExpanded = false
                         onRatingChange(it)
                     },
+                    onJumpToPage = {
+                        feedFabExpanded = false
+                        onJumpToPage(it)
+                    },
                     onOpenPost = onOpenPost,
                     onToggleFavorite = onToggleFavorite,
                     onSharePost = onSharePost,
@@ -961,6 +1041,8 @@ private fun MainScaffold(
                         Page.Settings -> SettingsPage(
                             theme = theme,
                             onThemeChange = onThemeChange,
+                            language = language,
+                            onLanguageChange = onLanguageChange,
                             confirmDeletions = confirmDeletions,
                             onConfirmDeletionsChange = onConfirmDeletionsChange,
                             accounts = accounts,
@@ -999,6 +1081,7 @@ private fun SearchPage(
     gridControls: PostGridControls,
     onSubmitSearch: (String) -> Unit,
     onRatingChange: (Int) -> Unit,
+    onJumpToPage: (Int) -> Unit,
     onOpenPost: (Long) -> Unit,
     onToggleFavorite: (FavoritePost) -> Unit,
     onSharePost: (FavoritePost) -> Unit,
@@ -1007,6 +1090,8 @@ private fun SearchPage(
 ) {
     val searchBarState = rememberSearchBarState()
     val scope = rememberCoroutineScope()
+    var jumpDialogOpen by remember { mutableStateOf(false) }
+    var pageInput by rememberSaveable { mutableStateOf("") }
     val submitSearch: () -> Unit = {
         addManualTags(selectedTags, tags.text.toString())
         tags.setTextAndPlaceCursorAtEnd("")
@@ -1091,8 +1176,38 @@ private fun SearchPage(
         }
         LatestPostsGrid(
             feed, gridState, submittedQuery, ratingMask, favorites, blacklistRules, gridControls,
-            onRatingChange, onOpenPost, onToggleFavorite, onSharePost,
+            onRatingChange, onPageClick = { page ->
+                pageInput = page.toString()
+                jumpDialogOpen = true
+            }, onOpenPost, onToggleFavorite, onSharePost,
             Modifier.weight(1f).testTag("feed-tags:$submittedQuery"),
+        )
+    }
+    if (jumpDialogOpen) {
+        val pageNumber = pageInput.toIntOrNull()?.takeIf { it > 0 }
+        AlertDialog(
+            onDismissRequest = { jumpDialogOpen = false },
+            title = { Text(stringResource(R.string.page_jump_title)) },
+            text = {
+                OutlinedTextField(
+                    value = pageInput,
+                    onValueChange = { pageInput = it },
+                    label = { Text(stringResource(R.string.page_jump_number)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = pageNumber != null, onClick = {
+                    jumpDialogOpen = false
+                    onJumpToPage(requireNotNull(pageNumber))
+                }) { Text(stringResource(R.string.page_jump_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { jumpDialogOpen = false }) {
+                    Text(stringResource(R.string.cancel_selection))
+                }
+            },
         )
     }
 }
@@ -1137,6 +1252,7 @@ private fun SearchHistoryList(
 
 @Composable
 private fun SearchTagSuggestions(tags: TextFieldState, selectedTags: SnapshotStateList<SelectedTag>) {
+    val context = LocalContext.current
     val draft = tags.text.toString()
     val activeTag = draftTag(draft, tags.selection.end)
     val query = activeTag.query
@@ -1152,7 +1268,7 @@ private fun SearchTagSuggestions(tags: TextFieldState, selectedTags: SnapshotSta
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            TagSuggestionResult(query, error = e.message ?: "Network error")
+            TagSuggestionResult(query, error = e.message ?: context.getString(R.string.network_error))
         }
     }
 
@@ -1168,7 +1284,8 @@ private fun SearchTagSuggestions(tags: TextFieldState, selectedTags: SnapshotSta
             }
             currentResult.error != null -> {
                 Text(
-                    stringResource(R.string.autocomplete_error, currentResult.error),
+                    stringResource(R.string.autocomplete_error,
+                        localizedErrorMessage(context, currentResult.error)),
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1400,12 +1517,14 @@ private fun LatestPostsGrid(
     blacklistRules: List<BlacklistRule>,
     controls: PostGridControls,
     onRatingChange: (Int) -> Unit,
+    onPageClick: (Int) -> Unit,
     onOpenPost: (Long) -> Unit,
     onToggleFavorite: (FavoritePost) -> Unit,
     onSharePost: (FavoritePost) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val error = feed.error
+    val context = LocalContext.current
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
         modifier = modifier.activatePostOnDrag(gridState, controls),
@@ -1419,9 +1538,8 @@ private fun LatestPostsGrid(
         }
         feed.pages.forEach { page ->
             val visiblePosts = page.posts.filterNot { post -> blacklistRules.any { it.blocks(post.detail) } }
-            if (visiblePosts.isEmpty()) return@forEach
             item(key = "page-${page.number}", span = StaggeredGridItemSpan.FullLine) {
-                PageHeader(page.number)
+                PageHeader(page.number, onPageClick)
             }
             visiblePosts.forEachIndexed { index, post ->
                 val itemKey = "post-${page.number}-$index-${post.id}"
@@ -1444,7 +1562,7 @@ private fun LatestPostsGrid(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(stringResource(R.string.latest_load_error, error))
+                    Text(stringResource(R.string.latest_load_error, localizedErrorMessage(context, error)))
                     TextButton(onClick = { feed.loadNextPage() }) {
                         Text(stringResource(R.string.retry))
                     }
@@ -1470,6 +1588,11 @@ private fun LatestPostsGrid(
         } else if (feed.pages.isEmpty() || feed.pages.all { page ->
                 page.posts.all { post -> blacklistRules.any { it.blocks(post.detail) } }
             }) {
+            if (feed.pages.isEmpty()) {
+                item(key = "empty-page-header", span = StaggeredGridItemSpan.FullLine) {
+                    PageHeader((feed.nextPage - 1).coerceAtLeast(1), onPageClick)
+                }
+            }
             item(key = "empty", span = StaggeredGridItemSpan.FullLine) {
                 Text(
                     stringResource(if (feed.pages.isNotEmpty()) R.string.posts_hidden_by_blacklist
@@ -1740,16 +1863,14 @@ private fun AnimatedPostAction(
 }
 
 @Composable
-private fun PageHeader(page: Int) {
+private fun PageHeader(page: Int, onClick: (Int) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            stringResource(R.string.page_number, page),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        TextButton(onClick = { onClick(page) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+            Text(stringResource(R.string.page_number, page), style = MaterialTheme.typography.labelMedium)
+        }
         Spacer(Modifier.width(12.dp))
         HorizontalDivider(modifier = Modifier.weight(1f))
     }

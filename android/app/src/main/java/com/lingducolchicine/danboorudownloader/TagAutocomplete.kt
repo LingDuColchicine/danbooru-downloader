@@ -28,7 +28,7 @@ internal suspend fun fetchTagSuggestions(query: String): List<TagSuggestion> = w
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty(
         "User-Agent",
-        "DanbooruDownloader/0.1.0 (Android; github.com/LingDuColchicine/danbooru-downloader)",
+        "DanbooruDownloader/0.1.1 (Android; github.com/LingDuColchicine/danbooru-downloader)",
     )
 
     try {

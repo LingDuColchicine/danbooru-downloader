@@ -66,6 +66,8 @@ import kotlinx.coroutines.withContext
 internal fun SettingsPage(
     theme: String,
     onThemeChange: (String) -> Unit,
+    language: String,
+    onLanguageChange: (String) -> Unit,
     confirmDeletions: Boolean,
     onConfirmDeletionsChange: (Boolean) -> Unit,
     accounts: List<DanbooruAccount>,
@@ -112,13 +114,15 @@ internal fun SettingsPage(
         if (uri != null) scope.launch {
             historyMessage = try {
                 withContext(Dispatchers.IO) {
-                    (context.contentResolver.openOutputStream(uri, "w") ?: error("Cannot open file")).use { output ->
+                    (context.contentResolver.openOutputStream(uri, "w")
+                        ?: error(context.getString(R.string.file_open_failed))).use { output ->
                         output.write(exportDownloadHistory(downloadRecords).toByteArray(Charsets.UTF_8))
                     }
                 }
                 context.getString(R.string.download_history_exported)
             } catch (error: Exception) {
-                context.getString(R.string.download_history_error, error.message ?: "Export failed")
+                context.getString(R.string.download_history_error,
+                    error.message ?: context.getString(R.string.export_failed))
             }
         }
     }
@@ -127,21 +131,24 @@ internal fun SettingsPage(
             historyMessage = try {
                 val ids = withContext(Dispatchers.IO) {
                     val buffer = ByteArrayOutputStream()
-                    (context.contentResolver.openInputStream(uri) ?: error("Cannot open file")).use { input ->
+                    (context.contentResolver.openInputStream(uri)
+                        ?: error(context.getString(R.string.file_open_failed))).use { input ->
                         val chunk = ByteArray(8192)
                         while (true) {
                             val count = input.read(chunk)
                             if (count < 0) break
-                            if (buffer.size() + count > 4_000_000) throw IOException("File is too large")
+                            if (buffer.size() + count > 4_000_000)
+                                throw IOException(context.getString(R.string.file_too_large))
                             buffer.write(chunk, 0, count)
                         }
                     }
                     importDownloadHistory(buffer.toString(Charsets.UTF_8.name()))
                 }
-                if (ids.isEmpty()) throw IOException("No Danbooru post IDs found")
+                if (ids.isEmpty()) throw IOException(context.getString(R.string.no_post_ids_found))
                 context.getString(R.string.download_history_imported, onImportDownloadHistory(ids))
             } catch (error: Exception) {
-                context.getString(R.string.download_history_error, error.message ?: "Import failed")
+                context.getString(R.string.download_history_error,
+                    error.message ?: context.getString(R.string.import_failed))
             }
         }
     }
@@ -168,7 +175,15 @@ internal fun SettingsPage(
                     }
             }
             HorizontalDivider()
-            SettingRow(R.string.settings_language, R.string.language_english)
+            Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("en" to R.string.language_english, "zh" to R.string.language_chinese)
+                    .forEach { (value, label) ->
+                        FilterChip(selected = language == value,
+                            onClick = { if (language != value) onLanguageChange(value) },
+                            label = { Text(stringResource(label)) })
+                    }
+            }
         }
     }
 
@@ -216,7 +231,9 @@ internal fun SettingsPage(
                             context.getString(R.string.account_added)
                         }
                     } catch (error: CancellationException) { throw error }
-                    catch (error: Exception) { context.getString(R.string.account_error, error.message ?: "Verification failed") }
+                    catch (error: Exception) { context.getString(R.string.account_error,
+                        error.message?.let { localizedErrorMessage(context, it) }
+                            ?: context.getString(R.string.verification_failed)) }
                     finally { accountBusy = false }
                 }
             }) { Text(stringResource(R.string.account_add)) }
